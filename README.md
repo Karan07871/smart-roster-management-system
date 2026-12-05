@@ -8,7 +8,7 @@ RosterIQ plans monthly staffing with OR-Tools CP-SAT, validates saved and propos
 
 Operations teams must match qualified people to brand-specific calendars and shifts while handling leave, holidays, work limits, and staffing shortages. RosterIQ makes the tradeoffs visible before a manager approves a roster or replacement.
 
-**Live demo** · Link pending deployment
+**[Open the live RosterIQ application](https://rosteriq-workforce.streamlit.app/)** · Isolated demo with synthetic data
 
 [Employer demo guide](docs/demo-guide.md) · [Technical approach](docs/technical-approach.md)
 
@@ -134,6 +134,7 @@ The preview shows old and new values. After approval, append `--apply` to create
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip check
+New-Item -ItemType Directory -Force -Path .pytest_cache | Out-Null
 .\.venv\Scripts\python.exe -B -m pytest -q --basetemp=.pytest_cache/verify
 ```
 
@@ -163,24 +164,48 @@ ROSTER_SOLVER_WORKERS = "2"
 | `ROSTER_SOLVER_WORKERS` | Positive CP-SAT worker count. The default is two. |
 | `ROSTER_DATABASE_URL` | Optional SQLite URL for workspace mode. Leave unset on the public demo. |
 
-Verify the deployed build in two independent browser sessions before adding the live link. The public demo seeds synthetic data in memory. Workspace administration is intended for a trusted local environment. Keep databases, backups, exports, and credentials outside the submitted repository.
+The public demo seeds synthetic data in memory and isolates changes by Streamlit session. Workspace administration is intended for a trusted local environment. Keep databases, backups, exports, and credentials outside the submitted repository.
 
 ## Assessment reasoning
 
-The original assessment question sheet was unavailable for verbatim verification. These eight responses cover the reasoning reflected in the application and can be aligned to the original wording when the sheet is available.
+### Q1. How did you model employees, brands, processes, pods, and their relationships?
 
-1. **How should workforce data be represented?** Separate employees, pods, brands, processes, working rules, and time-bounded qualifications. An allocation belongs to one employee, date, brand, and shift. Join rows record which processes it covers.
-2. **How does the roster match staff to work?** Build requirements from each brand–process calendar, shift, holiday policy, and staffing minimum. Consider only active staff with effective qualifications and availability. CP-SAT chooses eligible allocations.
-3. **What is mandatory and what can be traded off?** Employee activity, effective qualification, approved time off, calendars, shifts, one allocation per employee per date, and weekly and consecutive-day caps are hard. Staffing deficits are tracked and minimized. Preferred days off and workload balance influence the secondary objective.
-4. **How are weekly limits and exceptions handled?** Count work in Monday–Sunday windows and include adjacent-month commitments when relevant. A consecutive-day window may also span a month boundary. Approved compensatory usage blocks the date taken, while the earned credit records the earnings date.
-5. **What happens when staffing demand exceeds capacity?** Keep hard constraints in force and minimize the uncovered positions. Expose confirmed capacity bounds separately from possible causes, and label feasible solver results separately from results with an optimality proof.
-6. **How does the plan respond to leave approved after scheduling?** Revalidate the saved roster, flag the unavailable worker, and propose qualified one-employee changes that improve the selected shortage without worsening another. A manager reviews the change before it is applied.
-7. **How can managers compare options and exceptions?** Review validation severity, simulate policy or qualification changes in an isolated copy, and use coverage, utilization, and fairness metrics to compare plans. Export CSV or a seven-sheet management workbook.
-8. **How do you ensure changes are trustworthy and support growth?** Keep preview and persistence separate, revalidate reviewed changes in transactions, test boundary cases and stale approvals, and move toward authenticated approvals, durable history, and asynchronous solves for larger installations.
+Employees belong to pods, which can have a lead. Effective-dated assignments link employees to brand–process pairs. Separate rules define demand and calendars. A saved roster entry represents one employee-day, brand, and shift, with child links for the processes covered.
+
+### Q2. How does your system generate a roster and determine whether it satisfies the required constraints?
+
+CP-SAT chooses eligible allocations from the brand–process calendars, shifts, holiday rules, and approved absences. It enforces one allocation per employee per day and weekly and consecutive-day limits, including relevant adjacent-month commitments. A separate validator checks the result and reports hard errors, staffing gaps, and preference violations. Feasible and optimal results are labeled separately.
+
+### Q3. How did you handle the difference between single-resource brands and brands with multiple employees?
+
+The catalogue classifies brands by distinct employees in assignment history. The scheduler checks active, effective qualifications for each date. A single qualified employee can cover several processes on one brand and shift. With multiple employees, the solver can distribute work by qualification and meet headcount above one when capacity allows.
+
+### Q4. What happens when an employee manages all processes for a brand but is unavailable on a required working day?
+
+Their approved absence makes them ineligible. The validator flags each uncovered requirement. The resolver can propose a qualified substitute who covers multiple compatible processes without creating another shortage. With no valid substitute, the gaps remain visible for a manager to address.
+
+### Q5. How does your system handle conflicting requirements or insufficient staffing?
+
+Hard eligibility and work limits stay in force. The objective minimizes uncovered positions before weekly-off preferences and workload balance. Shortage reporting distinguishes proven limits from possible causes. If fixed roster conflicts make the model infeasible, the application reports that status and offers no preview to save.
+
+### Q6. Which parts of the process did you automate, and which did you leave under human control? Why?
+
+The system generates previews, validates coverage, and recommends replacements. Managers control assignments, leave decisions, roster saves, and repairs. Saving these decisions requires review because changing a shift can affect both employees and other staffing requirements.
+
+### Q7. If the company doubled its team and brand count, what would you change about your solution?
+
+I would benchmark representative months first. For shared use, I would move persistence to a server database, add authenticated approvals, and run longer solves as background jobs. I would partition demand only where employees and qualifications do not cross those boundaries.
+
+### Q8. If you had one additional week to work on this, what would you improve first?
+
+I would add date-specific staffing overrides with validation and tests. The current rule applies one minimum to every operating day for a brand–process pair. Overrides would let operations model promotions, peaks, and one-off changes while preserving a recurring baseline.
 
 ## Limitations and future work
 
 - The replacement resolver searches within one date for a single replacement employee. Multi-day or multi-employee chains require a broader solve.
+- Minimum staffing is evaluated per operating date. Each brand–process pair has one recurring minimum and one named shift. There are no weekday-specific or individual-date headcount overrides.
+- Assignment removal is deactivation. Inactive records remain visible, and deactivation can invalidate existing allocations when revalidated. Review pending leave supports approval or rejection. An already approved leave request has no edit or reversal action in the UI.
+- The Pod roster filter follows the brand's operational pod. Employees on cross-pod assignments can appear in another pod's schedule. The employee calendar shows approved leave, compensatory leave, preferred offs, and unallocated days. Regional holidays are listed separately under Working rules.
 - SQLite workspace mode has no authentication or durable actor audit trail. A multi-user deployment would need identity, permissions, an audit log, and a server database.
 - The model operates at day and named-shift granularity. It does not handle intra-shift scheduling.
 - Demo state is disposable. For larger deployments, benchmark representative demand and concurrent sessions, then consider a background solver queue and persistent planning snapshots.
