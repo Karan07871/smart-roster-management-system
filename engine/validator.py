@@ -225,6 +225,16 @@ def _assess(inputs: _Inputs, rows: tuple[Allocation, ...]) -> _Assessment:
     return _Assessment(tuple(findings), valid_processes, shortages)
 
 
+def daily_staffing_rows(demand, assessment):
+    """Report validator-counted coverage for every operating requirement."""
+    for need in demand:
+        missing = assessment.shortages.get(need, 0)
+        yield {
+            "Date": need.day, "Brand": need.brand_name, "Process": need.process_name, "Shift": need.shift_name,
+            "Required": need.minimum_staff, "Covered": need.minimum_staff - missing, "Uncovered": missing,
+        }
+
+
 def _result(inputs: _Inputs, rows: tuple[Allocation, ...], year: int, month: int, region: str) -> ValidationResult:
     assessment = _assess(inputs, rows)
     required = sum(need.minimum_staff for need in inputs.demand)

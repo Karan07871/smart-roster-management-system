@@ -30,6 +30,7 @@ from database import (
     LeaveRequest,
     RosterEntry,
     RosterEntryProcess,
+    StaffingOverride,
     WeeklyOffPreference,
     get_engine,
 )
@@ -119,6 +120,26 @@ def _on_approved_leave(periods: list[tuple[date, date]], day: date) -> bool:
     return any(start <= day <= end for start, end in periods)
 
 
+def load_staffing_overrides(session: Session) -> dict[int, dict[date | int, StaffingOverride]]:
+    """Read overrides by rule and day key, including on unmigrated workspaces."""
+    by_rule = defaultdict(dict)
+    if inspect(session.connection()).has_table(StaffingOverride.__tablename__):
+        for row in session.scalars(select(StaffingOverride)):
+            key = row.specific_date if row.specific_date is not None else row.weekday
+            by_rule[row.rule_id][key] = row
+    return by_rule
+
+
+def _effective_minimum(rule, day, holidays, overrides) -> int | None:
+    """Resolve demand for this date. Closed dates have no requirement."""
+    if day.weekday() not in rule.working_days or (
+        day in holidays and rule.public_holiday_policy != "work"
+    ):
+        return None
+    override = overrides.get(day) or overrides.get(day.weekday())
+    return override.minimum_staff if override else rule.minimum_staff
+
+
 def _load_inputs(session: Session, year: int, month: int, region: str) -> _Inputs:
     first = date(year, month, 1).toordinal()
     last = date(year, month, monthrange(year, month)[1]).toordinal()
@@ -143,14 +164,14 @@ def _load_inputs(session: Session, year: int, month: int, region: str) -> _Input
     rules = session.scalars(select(BrandProcessRule).options(
         selectinload(BrandProcessRule.brand), selectinload(BrandProcessRule.process)
     )).all()
+    overrides = load_staffing_overrides(session)
     demand = tuple(sorted(
         StaffingRequirement(day, rule.brand_id, rule.process_id, rule.shift_name,
-                            rule.minimum_staff, rule.brand.name, rule.process.name)
+                            minimum, rule.brand.name, rule.process.name)
         for ordinal in range(first, last + 1)
         for day in (date.fromordinal(ordinal),)
         for rule in rules
-        if day.weekday() in rule.working_days
-        and (day not in holidays or rule.public_holiday_policy == "work")
+        if (minimum := _effective_minimum(rule, day, holidays, overrides.get(rule.id, {}))) is not None
     ))
     assignments = defaultdict(list)
     for row in session.scalars(select(EmployeeAssignment)):

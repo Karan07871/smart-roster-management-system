@@ -44,6 +44,7 @@ erDiagram
     PROCESSES ||--o{ EMPLOYEE_ASSIGNMENTS : qualifies
     BRANDS ||--o{ BRAND_PROCESS_RULES : defines
     PROCESSES ||--o{ BRAND_PROCESS_RULES : defines
+    BRAND_PROCESS_RULES ||--o{ STAFFING_OVERRIDES : has
     EMPLOYEES ||--o{ LEAVE_REQUESTS : requests
     EMPLOYEES ||--o{ COMP_OFFS : earns
     COMP_OFFS ||--o| COMP_OFF_USES : redeemed_as
@@ -59,6 +60,12 @@ erDiagram
 ```
 
 Holidays are standalone records matched by region and date. Each applicable brand–process rule determines whether work continues on holidays.
+
+### Configure minimum staffing
+
+Set the recurring default under **Working Rules → Working calendars**. Open **Staffing overrides** to set or remove a minimum for one weekday or one calendar date. The system first checks whether the working calendar and regional holiday policy permit work. On an operating date, a specific-date minimum wins over a weekday minimum, which wins over the recurring default. An override never opens a closed date.
+
+For example, configure a default of two for a Monday–Saturday process, a Saturday override of three, and a December 25 override of four. The Christmas minimum is four only if the process operates on that weekday and the regional holiday policy permits it. Coverage dashboards, the solver, validation, replacements, and reports use the same effective requirement. A staffing change invalidates a reviewed preview when its effective demand changes.
 
 ## Run a disposable demo
 
@@ -85,7 +92,7 @@ SMARTROSTER_MODE=demo ROSTER_SOLVER_WORKERS=2 .venv/bin/python -m streamlit run 
 ### Review workflow
 
 1. Open **Roster Planner**, set the period to December 2026 and region to IN, then generate a preview. Review coverage, the calendar matrix and shortage reasons. Confirm approval before saving.
-2. Switch to **Saved roster** to test an individual allocation edit. The editor validates the proposed change and shows any staffing impact for review. Download CSV from the filtered table or calendar view.
+2. Switch to **Saved roster** to test an individual allocation edit. The editor validates the proposed change and shows any staffing impact for review. The **Employee home pod** view includes work across brand pods and shows the home pod lead. **Brand operational pod** groups work by the brand. Calendar headers mark public holidays alongside each employee's actual allocation status. Brand and process views include a daily staffing table and CSV export. Both pod labels are included in roster exports.
 3. Follow the [controlled leave repair](docs/demo-guide.md) to demonstrate a replacement in a fresh synthetic session.
 4. Under **Leave Management → Earned comp-off**, record an approved credit's actual leave date. This blocks scheduling on the date taken and flags any conflicting saved allocation.
 
@@ -93,7 +100,7 @@ The December sample has staffing shortages by design. Some processes have a sing
 
 ## Workforce Intelligence
 
-**Scenario Simulator** lets a manager stack employee absences, higher staffing minimums, added operating weekdays, and month-long qualifications. It copies the workspace into disposable SQLite memory and reoptimizes both the baseline and scenario using the same engine and time limit. Both solves clear the selected month in the copy and honor saved commitments in adjacent months. The retained-plan view checks the saved roster against the changed assumptions, or uses the baseline solve if no saved roster exists. It counts coverage using the validator's eligible process assignments and reports work-limit conflicts separately. A feasible solve is an incumbent with no proof of optimality. An unknown solve has no coverage figures.
+**Scenario Simulator** lets a manager stack employee absences, higher staffing minimums, added operating weekdays, and month-long qualifications. A staffing increase applies to the effective minimum, including on overridden dates. It copies the workspace into disposable SQLite memory and reoptimizes both the baseline and scenario using the same engine and time limit. Both solves clear the selected month in the copy and honor saved commitments in adjacent months. The retained-plan view checks the saved roster against the changed assumptions, or uses the baseline solve if no saved roster exists. It counts coverage using the validator's eligible process assignments and reports work-limit conflicts separately. A feasible solve is an incumbent with no proof of optimality. An unknown solve has no coverage figures.
 
 **Risk Radar** ranks four levels. Critical means daily eligible headcount or an optimistic weekly capacity bound is below demand. The weekly bound sums, per employee, the smaller of eligible requirement dates and the weekly work limit. It ignores competing work and streak limits, so exceeding even this bound proves a shortfall for the requirement. High indicates single-person dependence, an upcoming absence with insufficient qualified cover, or a saved shortage on three or more dates in the selected month. Moderate indicates competing effective qualifications or an upcoming absence with enough eligible staff. Low flags saved assignments at or within one workday of a work limit. These indicators carry evidence and actions rather than probability estimates.
 
@@ -119,6 +126,14 @@ Remove-Item Env:SMARTROSTER_MODE -ErrorAction SilentlyContinue
 ```
 
 The migration targets the configured `ROSTER_DATABASE_URL` or the repository's `roster.db`. Confirm that URL and keep the backup before running it.
+
+Staffing overrides use a separate additive `staffing_overrides` table. Older workspaces retain recurring-default behavior until migration. After explicit authorization and a verified backup of the intended database, run:
+
+```powershell
+.\.venv\Scripts\python.exe -m data.migrate_staffing_overrides --confirm-backed-up
+```
+
+The migration can be repeated and changes no existing rows. Fresh disposable demo sessions install the table automatically.
 
 ## Verify
 
@@ -198,14 +213,13 @@ I would benchmark representative months first. For shared use, I would move pers
 
 ### Q8. If you had one additional week to work on this, what would you improve first?
 
-I would add date-specific staffing overrides with validation and tests. The current rule applies one minimum to every operating day for a brand–process pair. Overrides would let operations model promotions, peaks, and one-off changes while preserving a recurring baseline.
+I would prioritize correcting or cancelling approved leave with a recorded reason and a fresh impact review. Changes should preserve the original decision for audit and revalidate affected rosters without rescheduling anyone automatically.
 
 ## Limitations and future work
 
 - The replacement resolver searches within one date for a single replacement employee. Multi-day or multi-employee chains require a broader solve.
-- Minimum staffing is evaluated per operating date. Each brand–process pair has one recurring minimum and one named shift. There are no weekday-specific or individual-date headcount overrides.
+- A brand–process rule has one named shift. Staffing overrides change headcount for that shift on operating dates.
 - Assignment removal is deactivation. Inactive records remain visible, and deactivation can invalidate existing allocations when revalidated. Review pending leave supports approval or rejection. An already approved leave request has no edit or reversal action in the UI.
-- The Pod roster filter follows the brand's operational pod. Employees on cross-pod assignments can appear in another pod's schedule. The employee calendar shows approved leave, compensatory leave, preferred offs, and unallocated days. Regional holidays are listed separately under Working rules.
 - SQLite workspace mode has no authentication or durable actor audit trail. A multi-user deployment would need identity, permissions, an audit log, and a server database.
 - The model operates at day and named-shift granularity. It does not handle intra-shift scheduling.
 - Demo state is disposable. For larger deployments, benchmark representative demand and concurrent sessions, then consider a background solver queue and persistent planning snapshots.

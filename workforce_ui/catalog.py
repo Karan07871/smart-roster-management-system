@@ -5,15 +5,15 @@ from collections import defaultdict
 from datetime import date
 
 import streamlit as st
-from sqlalchemy import select
+from sqlalchemy import inspect, select
 
 from database import (
     Brand, BrandProcessRule, CompOff, Employee, EmployeeAssignment, Holiday,
-    LeaveRequest, Pod, Process, WeeklyOffPreference, validate_working_days,
+    LeaveRequest, Pod, Process, StaffingOverride, WeeklyOffPreference, validate_working_days,
 )
 from workforce_ui.common import WEEKDAYS, notify, perform, record_picker, select_id, table
 from workforce_ui.data import (
-    clean, comp_off_usage, decide_leave, directory, read_all, record_comp_off, save_record, transaction,
+    clean, comp_off_usage, decide_leave, directory, read_all, record_comp_off, save_record, transaction, ui_engine,
 )
 
 
@@ -232,7 +232,7 @@ def _check_assignment(session, row, values):
 
 def working_rules(period):
     names, rules, holidays = directory(), read_all(BrandProcessRule), read_all(Holiday)
-    calendar_tab, holiday_tab = st.tabs(["Working calendars", "Regional holidays"])
+    calendar_tab, override_tab, holiday_tab = st.tabs(["Working calendars", "Staffing overrides", "Regional holidays"])
     with calendar_tab:
         rule_actions = st.container()
         labels = {row.id: f"{names.brands[row.brand_id]} · {names.processes[row.process_id]}" for row in rules}
@@ -241,7 +241,7 @@ def working_rules(period):
         table([
             {"Brand": names.brands[row.brand_id], "Process": names.processes[row.process_id],
              **{day[:3]: "Open" if index in row.working_days else "Closed" for index, day in enumerate(WEEKDAYS)},
-             "Shift": row.shift_name, "Minimum staff": row.minimum_staff,
+             "Shift": row.shift_name, "Default minimum": row.minimum_staff,
              "Public holidays": "Open" if row.public_holiday_policy == "work" else "Closed"}
             for row in rules if (brand_filter is None or row.brand_id == brand_filter)
             and query in labels[row.id].casefold()
@@ -264,7 +264,8 @@ def working_rules(period):
                                           default=row.working_days if row else list(range(5)),
                                           format_func=lambda index: WEEKDAYS[index])
                     shift = st.text_input("Shift name", row.shift_name if row else "Day", max_chars=50)
-                    minimum = st.number_input("Minimum staff", min_value=1, value=row.minimum_staff if row else 1)
+                    minimum = st.number_input("Minimum staff", min_value=1, value=row.minimum_staff if row else 1,
+                                              help="Default for operating days without an override.")
                     policy = st.selectbox("Public holiday policy", ["closed", "work"],
                                           index=int(row is not None and row.public_holiday_policy == "work"))
                     if st.form_submit_button("Save working rule", type="primary"):
@@ -273,6 +274,8 @@ def working_rules(period):
                             "shift_name": clean(shift, "Shift name"), "minimum_staff": minimum,
                             "public_holiday_policy": policy,
                         }), "Working rule saved.")
+    with override_tab:
+        _staffing_overrides(period, rules, names)
     with holiday_tab:
         holiday_actions = st.container()
         regions = sorted({row.region for row in holidays} | {period.region})
@@ -291,6 +294,55 @@ def working_rules(period):
                     perform(lambda: _save(Holiday, row, {
                         "holiday_date": day, "name": clean(name, "Holiday name"), "region": clean(code, "Region").upper(),
                     }), "Holiday saved.")
+
+
+def _staffing_overrides(period, rules, names):
+    st.caption("The calendar and holiday policy decide whether work runs. On operating days, "
+               "a date override takes priority over a weekday override, then the default applies.")
+    if not inspect(ui_engine()).has_table(StaffingOverride.__tablename__):
+        st.info("An authorized workspace migration is required to configure staffing overrides.")
+        return
+    if not rules:
+        st.info("Add a working rule before configuring overrides.")
+        return
+    rule_id = select_id("Override working rule", {
+        rule.id: f"{names.brands[rule.brand_id]} · {names.processes[rule.process_id]}" for rule in rules
+    })
+    rule = next(rule for rule in rules if rule.id == rule_id)
+    st.write(f"Default minimum: {rule.minimum_staff}")
+    overrides = [row for row in read_all(StaffingOverride) if row.rule_id == rule_id]
+    table([{"Day": row.specific_date.isoformat() if row.specific_date else WEEKDAYS[row.weekday],
+            "Minimum staff": row.minimum_staff} for row in overrides], "No overrides for this rule.")
+    kind = st.radio("Override type", ["Weekday", "Specific date"], horizontal=True)
+    key = (st.selectbox("Override weekday", range(7), format_func=WEEKDAYS.__getitem__)
+           if kind == "Weekday" else st.date_input("Override date", date(period.year, period.month, 1)))
+    weekday, specific_date = (key, None) if kind == "Weekday" else (None, key)
+    if (key if weekday is not None else key.weekday()) not in rule.working_days:
+        st.info("This weekday is closed under the current calendar. The override is used only if the process operates.")
+    existing = next((row for row in overrides if (row.weekday, row.specific_date) ==
+                     (weekday, specific_date)), None)
+    with st.form(f"staffing_override_{rule_id}_{key}_{existing.minimum_staff if existing else 'new'}"):
+        minimum = st.number_input("Override minimum staff", min_value=1,
+                                  value=existing.minimum_staff if existing else rule.minimum_staff)
+        if st.form_submit_button("Save staffing override"):
+            def save(session):
+                row = session.scalar(select(StaffingOverride).filter_by(
+                    rule_id=rule_id, weekday=weekday, specific_date=specific_date))
+                if row is None:
+                    row = StaffingOverride(rule_id=rule_id, weekday=weekday, specific_date=specific_date)
+                    session.add(row)
+                row.minimum_staff = minimum
+            perform(lambda: transaction(save), "Staffing override saved. Review any existing roster preview.")
+    if existing is not None:
+        token = f"{existing.id}_{existing.minimum_staff}"
+        confirmed = st.checkbox("Confirm removal of this override", key=f"remove_override_confirm_{token}")
+        if st.button("Remove staffing override", key=f"remove_override_{token}", disabled=not confirmed):
+            def remove(session):
+                row = session.get(StaffingOverride, existing.id)
+                if row is None or row.minimum_staff != existing.minimum_staff:
+                    raise ValueError("The override changed. Review it again before removing it.")
+                session.delete(row)
+            perform(lambda: transaction(remove), "Staffing override removed.")
 
 
 def leave(period):

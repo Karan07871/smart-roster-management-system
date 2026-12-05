@@ -255,7 +255,8 @@ def risk_radar(plan: Workforce, *, as_of: date) -> list[Risk]:
             active = [n for n in inputs.demand if (n.brand_id,n.process_id)==(brand,process) and n.day in days]
             risks.append(Risk("low", "Observed in saved roster", "Employees near work limits", brand, process,
                               rule.brand.name, rule.process.name, tuple(sorted(days)),
-                              min((len(inputs.candidates[n]) for n in active),default=0), rule.minimum_staff,
+                              min((len(inputs.candidates[n]) for n in active), default=0),
+                              max((n.minimum_staff for n in active), default=0),
                               "An allocated worker was at or within one day of a weekly or consecutive limit.",
                               "Check individual workload and replacement flexibility."))
     severity_order = {"critical": 0, "high": 1, "moderate": 2, "low": 3}

@@ -9,7 +9,7 @@ from openpyxl.formatting.rule import CellIsRule, FormulaRule
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
-from engine.validator import Severity
+from engine.validator import Severity, daily_staffing_rows
 from engine.workforce import recommended_actions, utilization
 
 NAVY = "0F172A"
@@ -83,15 +83,16 @@ def management_workbook(plan, names, period, risks, *, synthetic, generated_at=N
     ], note)
     summary["B8"].number_format = "0.0%"
     summary.column_dimensions["B"].width = 50
-    _sheet(book, "Monthly Roster", ("Date", "Employee", "Pod", "Brand", "Shift", "Processes"), [
-        (row.day, names.employees.get(row.employee_id), names.pods.get(names.brand_pods.get(row.brand_id)),
+    _sheet(book, "Monthly Roster", ("Date", "Employee", "Home pod", "Brand pod", "Brand", "Shift", "Processes"), [
+        (row.day, names.employees.get(row.employee_id), names.pods.get(names.employee_pods.get(row.employee_id)),
+         names.pods.get(names.brand_pods.get(row.brand_id)),
          names.brands.get(row.brand_id), row.shift_name, ", ".join(names.processes.get(p, str(p)) for p in row.process_ids))
         for row in plan.rows
     ], note)
-    short = _sheet(book, "Staffing Shortages", ("Date", "Brand", "Process", "Shift", "Required", "Covered", "Uncovered"), [
-        (need.day, need.brand_name, need.process_name, need.shift_name, need.minimum_staff,
-         need.minimum_staff - amount, amount) for need, amount in shortages.items()
-    ], note)
+    staffing_columns = ("Date", "Brand", "Process", "Shift", "Required", "Covered", "Uncovered")
+    short = _sheet(book, "Staffing Shortages", staffing_columns, [
+        tuple(row[column] for column in staffing_columns) for row in daily_staffing_rows(plan.inputs.demand, plan.assessment)
+    ], note + " / All operating dates. Filter Uncovered to focus on shortages.")
     people = utilization(plan)
     staff_cols = ("Code", "Employee", "Worked days", "Theoretical capacity", "Utilization", "Remaining capacity",
                   "Approved leave days", "Compensatory leave days")

@@ -305,6 +305,28 @@ class BrandProcessRule(Base):
         )
 
 
+class StaffingOverride(Base):
+    """A positive minimum for one weekday or date of an existing working rule."""
+
+    __tablename__ = "staffing_overrides"
+    __table_args__ = (
+        CheckConstraint("minimum_staff >= 1", name="override_minimum_positive"),
+        CheckConstraint(
+            "(weekday IS NOT NULL AND weekday BETWEEN 0 AND 6 AND specific_date IS NULL)"
+            " OR (weekday IS NULL AND specific_date IS NOT NULL)",
+            name="override_one_valid_day",
+        ),
+        UniqueConstraint("rule_id", "weekday", name="uq_staffing_override_weekday"),
+        UniqueConstraint("rule_id", "specific_date", name="uq_staffing_override_date"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    rule_id: Mapped[int] = mapped_column(ForeignKey("brand_process_rules.id", ondelete="CASCADE"))
+    weekday: Mapped[int | None] = mapped_column(Integer)
+    specific_date: Mapped[date | None] = mapped_column(Date)
+    minimum_staff: Mapped[int] = mapped_column(Integer)
+
+
 class EmployeeAssignment(Base):
     """One employee qualified for one process on one brand.
 
@@ -651,11 +673,17 @@ def get_db_session(engine: Engine | None = None) -> Iterator[Session]:
 
 def init_db(engine: Engine | None = None) -> None:
     """Create any missing tables. Safe to call more than once."""
-    # Existing databases acquire the optional table only through the explicit migration.
-    tables = [table for table in Base.metadata.tables.values() if table is not CompOffUse.__table__]
+    # Existing databases acquire the optional tables only through explicit migrations.
+    optional = {CompOffUse.__table__, StaffingOverride.__table__}
+    tables = [table for table in Base.metadata.tables.values() if table not in optional]
     Base.metadata.create_all(engine or get_engine(), tables=tables)
 
 
 def install_comp_off_schema(engine: Engine) -> None:
     """Install the additive comp-off usage table on an explicitly selected database."""
     CompOffUse.__table__.create(engine, checkfirst=True)
+
+
+def install_staffing_override_schema(engine: Engine) -> None:
+    """Install staffing override storage on an explicitly selected database."""
+    StaffingOverride.__table__.create(engine, checkfirst=True)

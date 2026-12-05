@@ -14,7 +14,7 @@ import streamlit as st
 from database import BrandProcessRule
 from engine.conflict_resolver import apply_replacement, recommend_replacements
 from engine.scheduler import Allocation, SolverStatus, generate_roster, save_roster
-from engine.validator import Severity, validate_preview
+from engine.validator import Severity, daily_staffing_rows, validate_preview
 from workforce_ui.common import csv_bytes, metrics, notify, perform, section_heading, select_id, table
 from workforce_ui.data import (
     ManualChange, coverage_rows, directory, get_findings, read_all, read_session,
@@ -85,7 +85,7 @@ def dashboard(period):
             summary, action = st.columns([3, 1], vertical_alignment="center")
             source = "Saved roster"
         preview = stored[1] if source == "Unsaved preview" else None
-        _, rows, demand, assessment, stale, leaves, comp_leave, _ = roster_snapshot(
+        _, rows, demand, assessment, stale, leaves, comp_leave, _, _ = roster_snapshot(
             period, preview, include_calendar=True,
         )
         required, missing, coverage = _numbers(demand, assessment)
@@ -244,7 +244,7 @@ def planner(period):
         source = "Saved roster"
         st.caption(source)
     selected_preview = stored[1] if source == "Unsaved preview" else None
-    baseline, rows, demand, assessment, stale, leaves, comp_leave, preferences = roster_snapshot(
+    baseline, rows, demand, assessment, stale, leaves, comp_leave, preferences, holidays = roster_snapshot(
         period, selected_preview, include_calendar=True,
     )
     required, missing, coverage = _numbers(demand, assessment)
@@ -257,7 +257,7 @@ def planner(period):
             section_heading("Review & approve", "Check exceptions before saving the preview to this workspace.")
             _review_preview(period, token, selected_preview, names, stale)
     with st.container(key="panel-roster"):
-        _roster_views(period, source, rows, names, leaves, comp_leave, preferences)
+        _roster_views(period, source, rows, names, leaves, comp_leave, preferences, holidays, demand, assessment)
     with st.expander("Current staffing gaps", expanded=False):
         table(_findings_frame((f for f in assessment.findings if f.severity == Severity.WARNING), names),
               "All configured staffing requirements are covered.")
@@ -271,7 +271,7 @@ def _review_preview(period, token, result, names, stale):
     with read_session() as session:
         report = validate_preview(session, result)
     if stale:
-        st.warning("The saved roster changed since this preview. Generate a fresh preview before saving.")
+        st.warning("Saved allocations or staffing requirements changed. Generate a fresh preview before saving.")
     errors = [finding for finding in report.findings if finding.severity == Severity.ERROR]
     if errors:
         with st.expander("Preview validation errors", expanded=True):
@@ -304,41 +304,56 @@ def _review_preview(period, token, result, names, stale):
         notify("Preview discarded.", level="info")
 
 
-def _roster_views(period, source, rows, names, leaves, comp_leave, preferences):
+def _roster_views(period, source, rows, names, leaves, comp_leave, preferences, holidays, demand, assessment):
     section_heading("Roster view", "Inspect allocations by team, brand, process or employee.")
     scope_column, filter_column, layout_column, export_column = st.columns(
         [1, 1.3, 1.5, 1.05], vertical_alignment="bottom",
     )
-    scope = scope_column.selectbox("View by", ["Company", "Pod", "Brand", "Process", "Employee"])
-    directories = {"Pod": names.pods, "Brand": names.brands, "Process": names.processes, "Employee": names.employees}
+    scope = scope_column.selectbox("View by", ["Company", "Employee home pod", "Brand operational pod",
+                                              "Brand", "Process", "Employee"])
+    directories = {"Employee home pod": names.pods, "Brand operational pod": names.pods,
+                   "Brand": names.brands, "Process": names.processes, "Employee": names.employees}
+    selected = None
     if scope != "Company":
         with filter_column:
             selected = select_id(f"Select {scope.lower()}", directories[scope], key=f"roster_scope_{scope}")
         rows = tuple(row for row in rows if {
-            "Pod": selected == names.brand_pods.get(row.brand_id), "Brand": selected == row.brand_id,
+            "Employee home pod": selected == names.employee_pods.get(row.employee_id),
+            "Brand operational pod": selected == names.brand_pods.get(row.brand_id),
+            "Brand": selected == row.brand_id,
             "Process": selected in row.process_ids, "Employee": selected == row.employee_id,
         }[scope])
+    if scope == "Employee home pod" and selected is not None:
+        st.caption(f"Pod lead: {names.employees.get(names.pod_leads.get(selected), 'Unassigned')}")
     layout = layout_column.radio("Layout", ["Table", "Calendar matrix"], horizontal=True)
     frame = pd.DataFrame(roster_rows(rows, names))
     if not frame.empty:
         export_column.download_button("Download roster CSV", csv_bytes(frame),
                                       file_name=f"rosteriq-{period.year}-{period.month:02}-{source.lower().replace(' ', '-')}.csv",
                                       mime="text/csv", icon=":material/download:")
-    if frame.empty and layout == "Table":
-        st.info("No allocations match this roster view.")
-        return
     if layout == "Table":
-        table(frame)
+        table(frame, "No allocations match this roster view.")
     else:
         people = {row.employee_id for row in rows}
         if scope == "Company":
             people.update(names.employees)
         elif scope == "Employee" and selected is not None:
             people.add(selected)
-        _calendar_matrix(period, rows, names, people, leaves, comp_leave, preferences)
+        elif scope == "Employee home pod":
+            people.update(employee for employee, pod in names.employee_pods.items() if pod == selected)
+        _calendar_matrix(period, rows, names, people, leaves, comp_leave, preferences, holidays)
+    if scope in {"Brand", "Process"}:
+        requirements = (need for need in demand if (
+            need.brand_id if scope == "Brand" else need.process_id) == selected)
+        daily = list(daily_staffing_rows(requirements, assessment))
+        section_heading("Daily staffing coverage", "Operating dates and staffed positions for this selection.")
+        table(daily, "No operating requirements match this selection.")
+        if daily:
+            st.download_button("Download daily staffing CSV", csv_bytes(pd.DataFrame(daily)),
+                               file_name=f"rosteriq-staffing-{period.year}-{period.month:02}.csv", mime="text/csv")
 
 
-def _calendar_matrix(period, rows, names, people, leaves, comp_leave, preferences):
+def _calendar_matrix(period, rows, names, people, leaves, comp_leave, preferences, holidays):
     if not people:
         st.info("No employees match this calendar view.")
         return
@@ -369,12 +384,15 @@ def _calendar_matrix(period, rows, names, people, leaves, comp_leave, preference
             else:
                 state, content = "empty", "—"
             tooltip = title if row else labels[state]
+            if day in holidays:
+                tooltip += " · Public holiday"
             weekend = " weekend" if day.weekday() > 4 else ""
             cells.append(f"<td class='{state}{weekend}' title='{escape(tooltip, quote=True)}'>{content}</td>")
         matrix.append("<tr>" + "".join(cells) + "</tr>")
     legend = " ".join(f"<span class='{state}'>{label}</span>" for state, label in labels.items())
     headers = "".join(f"<th scope='col' class='{'weekend' if day.weekday() > 4 else ''}'>"
-                      f"<small>{day:%a}</small>{day:%d}</th>" for day in dates)
+                      f"<small>{day:%a}</small>{day:%d}"
+                      + ("<small>Public holiday</small>" if day in holidays else "") + "</th>" for day in dates)
     st.html(
         "<div class='roster-legend'>" + legend + "</div>"
         "<div class='roster-scroll' tabindex='0' aria-label='Scrollable monthly roster'>"

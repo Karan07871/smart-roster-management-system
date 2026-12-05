@@ -9,7 +9,9 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from database import EmployeeAssignment, LeaveRequest, RosterEntry, _enable_sqlite_foreign_keys
-from engine.scheduler import Allocation, SolverStatus, StaffingRequirement, _load_inputs, generate_roster
+from engine.scheduler import (
+    Allocation, SolverStatus, StaffingRequirement, _load_inputs, generate_roster, load_staffing_overrides,
+)
 from engine.validator import Severity, _assess
 
 
@@ -127,11 +129,14 @@ def _apply_changes(session, inputs, scenario):
             session.add(LeaveRequest(employee_id=item.employee_id, start_date=item.start, end_date=item.end,
                                      status="approved", leave_type="what_if_unavailable", reason="Scenario only"))
             leave_keys.add(key)
+    overrides = load_staffing_overrides(session) if scenario.demand else {}
     for item in scenario.demand:
         rule = inputs.rules.get((item.brand_id, item.process_id))
         if rule is None or item.increase < 0 or any(day not in range(7) for day in item.extra_weekdays):
             raise ValueError("Select an existing rule, a nonnegative staffing increase, and valid weekdays.")
         rule.minimum_staff += item.increase
+        for override in overrides.get(rule.id, {}).values():
+            override.minimum_staff += item.increase
         rule.working_days = sorted(set(rule.working_days) | set(item.extra_weekdays))
     for item in dict.fromkeys(scenario.qualifications):
         if item.employee_id not in inputs.employees or (item.brand_id, item.process_id) not in inputs.rules:

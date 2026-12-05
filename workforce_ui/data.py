@@ -13,7 +13,7 @@ from database import (
     Brand, CompOff, CompOffUse, Employee, LeaveRequest, Pod, Process, RosterEntry,
     RosterEntryProcess, get_engine,
 )
-from engine.scheduler import Allocation, StaffingRequirement, _load_inputs
+from engine.scheduler import Allocation, SolverStatus, StaffingRequirement, _load_inputs
 from engine.validator import Severity, _assess, validate_saved_roster
 
 
@@ -77,6 +77,8 @@ class Directory:
     brands: dict
     processes: dict
     brand_pods: dict
+    employee_pods: dict
+    pod_leads: dict
     active_employees: int
 
 
@@ -84,12 +86,15 @@ def directory():
     with read_session() as session:
         employees = list(session.scalars(select(Employee).order_by(Employee.full_name)))
         brands = list(session.scalars(select(Brand).order_by(Brand.name)))
+        pods = list(session.scalars(select(Pod).order_by(Pod.name)))
         return Directory(
             {row.id: f"{row.full_name} ({row.employee_code})" for row in employees},
-            {row.id: row.name for row in session.scalars(select(Pod).order_by(Pod.name))},
+            {row.id: row.name for row in pods},
             {row.id: row.name for row in brands},
             {row.id: row.name for row in session.scalars(select(Process).order_by(Process.name))},
             {row.id: row.pod_id for row in brands},
+            {row.id: row.pod_id for row in employees},
+            {row.id: row.pod_lead_id for row in pods},
             sum(row.is_active for row in employees),
         )
 
@@ -98,12 +103,14 @@ def roster_snapshot(period, preview=None, *, include_calendar=False):
     with read_session() as session:
         inputs = _load_inputs(session, period.year, period.month, period.region)
         rows = inputs.existing_in_month
-        stale = preview is not None and preview.existing_allocations != rows
+        stale = False
         if preview is not None:
-            rows = (preview.existing_allocations if stale else rows) + preview.allocations
+            has_plan = preview.status in {SolverStatus.FEASIBLE, SolverStatus.OPTIMAL}
+            stale = preview.existing_allocations != rows or (has_plan and preview.reviewed_demand != inputs.demand)
+            rows = preview.existing_allocations + preview.allocations
         snapshot = inputs.existing, rows, inputs.demand, _assess(inputs, rows), stale
         if include_calendar:
-            return (*snapshot, inputs.approved_leave, inputs.compensatory_leave, inputs.preferences)
+            return (*snapshot, inputs.approved_leave, inputs.compensatory_leave, inputs.preferences, inputs.holidays)
         return snapshot
 
 
@@ -112,7 +119,8 @@ def roster_rows(rows, names):
         {
             "Date": row.day.isoformat(),
             "Employee": names.employees.get(row.employee_id, str(row.employee_id)),
-            "Pod": names.pods.get(names.brand_pods.get(row.brand_id), "Unknown"),
+            "Home pod": names.pods.get(names.employee_pods.get(row.employee_id), "Unknown"),
+            "Brand pod": names.pods.get(names.brand_pods.get(row.brand_id), "Unknown"),
             "Brand": names.brands.get(row.brand_id, str(row.brand_id)),
             "Shift": row.shift_name,
             "Processes": ", ".join(names.processes.get(pid, str(pid)) for pid in row.process_ids),

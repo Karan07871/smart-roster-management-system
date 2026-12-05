@@ -9,7 +9,9 @@ from sqlalchemy.pool import StaticPool
 
 from config import DEFAULT_DATABASE_PATH, ENV_DATABASE_URL
 from data.seed_data import seed_database
-from database import _enable_sqlite_foreign_keys, get_engine, init_db, install_comp_off_schema
+from database import (
+    _enable_sqlite_foreign_keys, get_engine, init_db, install_comp_off_schema, install_staffing_override_schema,
+)
 
 
 def create_demo_engine():
@@ -20,6 +22,7 @@ def create_demo_engine():
     event.listen(engine, "connect", _enable_sqlite_foreign_keys)
     init_db(engine)
     install_comp_off_schema(engine)
+    install_staffing_override_schema(engine)
     with Session(engine) as session, session.begin():
         seed_database(session)
     return engine
